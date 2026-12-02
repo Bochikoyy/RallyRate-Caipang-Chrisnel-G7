@@ -190,9 +190,11 @@ def join_club(request, slug):
     if existing:
         if existing.status == ClubMembership.Status.ACTIVE:
             messages.info(request, f"You are already a member of {club.name}.")
-        else:
-            messages.info(request, f"Your request to join {club.name} is awaiting host approval.")
-        return redirect("clubs:detail", slug=club.slug)
+            return redirect("clubs:detail", slug=club.slug)
+        messages.info(request, f"Your request to join {club.name} is awaiting host approval.")
+        if club.is_public:
+            return redirect("clubs:detail", slug=club.slug)
+        return redirect("clubs:hub")
 
     if club.is_public:
         ClubMembership.objects.create(
@@ -688,19 +690,47 @@ def event_add_member(request, slug, event_id):
     _require_club_manager(club, request.user)
     event = get_object_or_404(ClubEvent, pk=event_id, club=club)
 
-    user_id = request.POST.get("user_id")
+    if event.status in (ClubEvent.Status.COMPLETED, ClubEvent.Status.CANCELLED):
+        messages.error(request, "Cannot add players to a completed or cancelled session.")
+        return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
+
+    raw_user_id = (request.POST.get("user_id") or "").strip()
+    try:
+        user_id = int(raw_user_id)
+    except (TypeError, ValueError):
+        messages.error(request, "Please select a valid club member to add.")
+        return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
+
     member_user = get_object_or_404(
         User,
         pk=user_id,
         club_memberships__club=club,
         club_memberships__status=ClubMembership.Status.ACTIVE,
     )
-    EventParticipant.objects.get_or_create(
-        event=event,
-        user=member_user,
-        defaults={"status": EventParticipant.Status.CHECKED_IN},
-    )
-    messages.success(request, f"Added {_display_name(member_user)} to the game.")
+    with transaction.atomic():
+        if EventParticipant.objects.filter(event=event, user=member_user).exists():
+            messages.info(request, f"{_display_name(member_user)} is already on the session roster.")
+            return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
+
+        active_count = event.participants.exclude(status=EventParticipant.Status.WAITLIST).count()
+        assigned_status = (
+            EventParticipant.Status.CHECKED_IN
+            if active_count < event.max_players
+            else EventParticipant.Status.WAITLIST
+        )
+        EventParticipant.objects.create(
+            event=event,
+            user=member_user,
+            status=assigned_status,
+        )
+
+    if assigned_status == EventParticipant.Status.WAITLIST:
+        messages.warning(
+            request,
+            f"Session is full — added {_display_name(member_user)} to the waitlist.",
+        )
+    else:
+        messages.success(request, f"Added {_display_name(member_user)} to the game.")
     return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
 
@@ -712,8 +742,36 @@ def event_remove_participant(request, slug, event_id, participant_id):
     event = get_object_or_404(ClubEvent, pk=event_id, club=club)
     ep = get_object_or_404(EventParticipant.objects.select_related("user"), pk=participant_id, event=event)
     name = _display_name(ep.user)
-    ep.delete()
-    messages.success(request, f"Removed {name} from the session.")
+    promoted_user = None
+    with transaction.atomic():
+        was_active = ep.status != EventParticipant.Status.WAITLIST
+        ep.delete()
+        if was_active:
+            next_wait = (
+                event.participants.select_related("user")
+                .filter(status=EventParticipant.Status.WAITLIST)
+                .order_by("joined_at")
+                .first()
+            )
+            if next_wait:
+                next_wait.status = EventParticipant.Status.JOINED
+                next_wait.save(update_fields=["status"])
+                promoted_user = next_wait.user
+    if promoted_user is not None:
+        notify_user(
+            promoted_user,
+            category=Notification.Category.SESSION_EVENT,
+            title=f"Spot opened in {event.title} ({club.name})",
+            body="You've been promoted from the waitlist to the active session roster.",
+            target_url=reverse("clubs:event_detail", kwargs={"slug": club.slug, "event_id": event.pk}),
+            actor=request.user,
+        )
+        messages.success(
+            request,
+            f"Removed {name} from the session and promoted {_display_name(promoted_user)} from the waitlist.",
+        )
+    else:
+        messages.success(request, f"Removed {name} from the session.")
     return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
 
