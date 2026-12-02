@@ -210,3 +210,187 @@ class ClubEventAndGeneratorTests(TestCase):
         # Deleting club removes unplayed SCHEDULED matches cleanly without orphans
         self.client.post(reverse("clubs:delete", args=[club.slug]))
         self.assertEqual(Match.objects.filter(status=Match.Status.SCHEDULED).count(), 0)
+
+
+class ClubPD3HardeningTests(TestCase):
+    def setUp(self):
+        self.password = "StrongPass123!"
+        self.host = User.objects.create_user(
+            email="chost@pd3.test", password=self.password, first_name="Host", last_name="One"
+        )
+        self.member = User.objects.create_user(
+            email="cmember@pd3.test", password=self.password, first_name="Member", last_name="Two"
+        )
+        self.outsider = User.objects.create_user(
+            email="coutsider@pd3.test", password=self.password, first_name="Outsider", last_name="Three"
+        )
+        self.p4 = User.objects.create_user(
+            email="cp4@pd3.test", password=self.password, first_name="Player", last_name="Four"
+        )
+        self.club = Club.objects.create(
+            name="Private Hardening Club",
+            home_court="Court X",
+            is_public=False,
+            created_by=self.host,
+        )
+        ClubMembership.objects.create(club=self.club, user=self.host, role=ClubMembership.Role.HOST)
+        ClubMembership.objects.create(club=self.club, user=self.member, role=ClubMembership.Role.MEMBER)
+
+    def test_regular_member_and_outsider_blocked_from_restricted_club_views(self):
+        # Outsider blocked from private club detail and leaderboard
+        self.client.force_login(self.outsider)
+        self.assertEqual(self.client.get(reverse("clubs:detail", args=[self.club.slug])).status_code, 403)
+        self.assertEqual(self.client.get(reverse("clubs:club_leaderboard", args=[self.club.slug])).status_code, 403)
+
+        # Regular member blocked from club management, delete, and creating sessions
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(reverse("clubs:manage", args=[self.club.slug])).status_code, 403)
+        self.assertEqual(self.client.post(reverse("clubs:delete", args=[self.club.slug])).status_code, 403)
+        self.assertEqual(self.client.get(reverse("clubs:event_create", args=[self.club.slug])).status_code, 403)
+        self.assertTrue(Club.objects.filter(pk=self.club.pk).exists())
+
+    def test_event_add_member_rejects_invalid_user_id_and_respects_capacity(self):
+        ClubMembership.objects.create(club=self.club, user=self.p4, role=ClubMembership.Role.MEMBER)
+        event = ClubEvent.objects.create(
+            club=self.club,
+            title="Cap 2 Singles",
+            location="Court X",
+            format=ClubEvent.Format.SINGLES,
+            courts_count=1,
+            max_players=2,
+            created_by=self.host,
+        )
+        EventParticipant.objects.create(event=event, user=self.host, status=EventParticipant.Status.JOINED)
+        EventParticipant.objects.create(event=event, user=self.member, status=EventParticipant.Status.JOINED)
+
+        self.client.force_login(self.host)
+        # Non-integer user_id must not crash with HTTP 500
+        bad_resp = self.client.post(
+            reverse("clubs:event_add_member", args=[self.club.slug, event.pk]),
+            {"user_id": "not-a-number"},
+        )
+        self.assertRedirects(bad_resp, reverse("clubs:event_detail", args=[self.club.slug, event.pk]))
+
+        # Adding a 3rd player when max_players=2 places them on WAITLIST
+        cap_resp = self.client.post(
+            reverse("clubs:event_add_member", args=[self.club.slug, event.pk]),
+            {"user_id": self.p4.pk},
+        )
+        self.assertRedirects(cap_resp, reverse("clubs:event_detail", args=[self.club.slug, event.pk]))
+        p4_ep = EventParticipant.objects.get(event=event, user=self.p4)
+        self.assertEqual(p4_ep.status, EventParticipant.Status.WAITLIST)
+
+        # Completed session blocks further additions and round generation
+        event.status = ClubEvent.Status.COMPLETED
+        event.save(update_fields=["status"])
+        gen_resp = self.client.post(
+            reverse("clubs:event_generate_matches", args=[self.club.slug, event.pk])
+        )
+        self.assertRedirects(gen_resp, reverse("clubs:event_detail", args=[self.club.slug, event.pk]))
+        self.assertEqual(event.matches.count(), 0)
+
+    def test_event_remove_participant_auto_promotes_waitlist(self):
+        ClubMembership.objects.create(club=self.club, user=self.p4, role=ClubMembership.Role.MEMBER)
+        event = ClubEvent.objects.create(
+            club=self.club,
+            title="Waitlist Promotion",
+            location="Court X",
+            format=ClubEvent.Format.SINGLES,
+            courts_count=1,
+            max_players=2,
+            created_by=self.host,
+        )
+        EventParticipant.objects.create(event=event, user=self.host, status=EventParticipant.Status.JOINED)
+        member_ep = EventParticipant.objects.create(
+            event=event, user=self.member, status=EventParticipant.Status.JOINED
+        )
+        wait_ep = EventParticipant.objects.create(
+            event=event, user=self.p4, status=EventParticipant.Status.WAITLIST
+        )
+
+        self.client.force_login(self.host)
+        self.client.post(
+            reverse("clubs:event_remove_participant", args=[self.club.slug, event.pk, member_ep.pk])
+        )
+        wait_ep.refresh_from_db()
+        self.assertEqual(wait_ep.status, EventParticipant.Status.JOINED)
+
+    def test_club_event_form_enforces_bounds_past_date_and_waitlist_exclusion(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from .forms import ClubEventForm, CustomEventMatchForm
+
+        past_time = (timezone.now() - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M")
+        form = ClubEventForm(
+            data={
+                "title": "Invalid Session",
+                "location": "Court X",
+                "starts_at": past_time,
+                "format": ClubEvent.Format.DOUBLES,
+                "matchmaking_mode": ClubEvent.MatchmakingMode.BALANCED,
+                "courts_count": 25,
+                "max_players": 200,
+            }
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn("starts_at", form.errors)
+        self.assertIn("courts_count", form.errors)
+        self.assertIn("max_players", form.errors)
+
+        # CustomEventMatchForm must exclude waitlisted players
+        event = ClubEvent.objects.create(
+            club=self.club,
+            title="Active Only",
+            location="Court X",
+            format=ClubEvent.Format.SINGLES,
+            courts_count=1,
+            max_players=2,
+            created_by=self.host,
+        )
+        EventParticipant.objects.create(event=event, user=self.host, status=EventParticipant.Status.JOINED)
+        EventParticipant.objects.create(event=event, user=self.member, status=EventParticipant.Status.WAITLIST)
+        custom_form = CustomEventMatchForm(event=event)
+        allowed_ids = set(custom_form.fields["team_a_1"].queryset.values_list("id", flat=True))
+        self.assertIn(self.host.id, allowed_ids)
+        self.assertNotIn(self.member.id, allowed_ids)
+
+    def test_post_only_club_endpoints_reject_get_and_private_pending_redirect(self):
+        self.client.force_login(self.host)
+        self.assertEqual(self.client.get(reverse("clubs:delete", args=[self.club.slug])).status_code, 405)
+        self.assertEqual(self.client.get(reverse("clubs:leave", args=[self.club.slug])).status_code, 405)
+
+        # Outsider submits pending request to private club, then clicks join again -> redirects to hub, not 403
+        self.client.force_login(self.outsider)
+        first = self.client.post(reverse("clubs:join", args=[self.club.slug]))
+        self.assertRedirects(first, reverse("clubs:hub"))
+        second = self.client.post(reverse("clubs:join", args=[self.club.slug]))
+        self.assertRedirects(second, reverse("clubs:hub"))
+
+    def test_other_user_notification_blocked_and_profile_phone_validation(self):
+        from apps.accounts.models import Notification
+
+        notif = Notification.objects.create(
+            recipient=self.host,
+            actor=self.member,
+            category=Notification.Category.CLUB_MEMBER,
+            title="Private host notification",
+            target_url="/clubs/",
+        )
+        self.client.force_login(self.outsider)
+        self.assertEqual(
+            self.client.get(reverse("accounts:notification_open", args=[notif.pk])).status_code,
+            404,
+        )
+
+        # Invalid phone number rejected server-side on ProfileForm
+        bad_profile = self.client.post(
+            reverse("accounts:profile"),
+            {
+                "full_name": "Outsider Three",
+                "email": self.outsider.email,
+                "phone_number": "abc!!12",
+            },
+        )
+        self.assertEqual(bad_profile.status_code, 200)
+        self.assertIn("phone_number", bad_profile.context["form"].errors)
+
