@@ -108,7 +108,7 @@
                 {% csrf_token %}
                 <button class="ws-btn ws-btn-primary" style="height: 32px; padding: 0 12px;" type="submit">Approve</button>
               </form>
-              <form method="post" action="{% url 'clubs:remove_member' club.slug pm.pk %}" style="display: inline;">
+              <form method="post" action="{% url 'clubs:remove_member' club.slug pm.pk %}" style="display: inline;" onsubmit="return confirm('Decline this join request?');">
                 {% csrf_token %}
                 <button class="ws-btn ws-btn-outline" style="height: 32px; padding: 0 12px;" type="submit">Decline</button>
               </form>
@@ -174,13 +174,13 @@
                   <input type="hidden" name="role" value="host">
                   <button class="ws-text-link" style="background: none; border: 0; cursor: pointer;" type="submit">Make host</button>
                 </form>
-                <form method="post" action="{% url 'clubs:remove_member' club.slug m.pk %}" style="margin: 0;">
+                <form method="post" action="{% url 'clubs:remove_member' club.slug m.pk %}" style="margin: 0;" onsubmit="return confirm('Remove this member from {{ club.name|escapejs }}?');">
                   {% csrf_token %}
                   <button class="ws-danger-link" style="background: none; border: 0; cursor: pointer;" type="submit">Remove</button>
                 </form>
               </div>
             {% elif not is_host and m.role == 'member' %}
-              <form method="post" action="{% url 'clubs:remove_member' club.slug m.pk %}" style="margin: 0;">
+              <form method="post" action="{% url 'clubs:remove_member' club.slug m.pk %}" style="margin: 0;" onsubmit="return confirm('Remove this member from {{ club.name|escapejs }}?');">
                 {% csrf_token %}
                 <button class="ws-danger-link" style="background: none; border: 0; cursor: pointer;" type="submit">Remove</button>
               </form>
