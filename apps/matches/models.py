@@ -239,6 +239,8 @@ class Match(models.Model):
             return False
         if self.is_club_manager(user):
             return True
+        if self.club_id is not None and self.status == self.Status.DISPUTED:
+            return False
         if self.status in (self.Status.PENDING, self.Status.DISPUTED):
             return self.submitted_by_id == user.id or self.participant_team_for(user) is not None
         return False

@@ -182,10 +182,16 @@ def match_update(request, pk):
         raise PermissionDenied("You do not have permission to edit this match.")
     if not match.can_be_modified_by(request.user):
         if match.submitted_by_id == request.user.id or match.participant_team_for(request.user) is not None:
-            messages.error(
-                request,
-                "Verified matches are locked. Only pending or disputed matches can be edited.",
-            )
+            if match.club_id is not None and match.status == Match.Status.DISPUTED:
+                messages.error(
+                    request,
+                    "Disputed club matches can only be edited or resolved by a club host or co-host.",
+                )
+            else:
+                messages.error(
+                    request,
+                    "Verified matches are locked. Only pending or disputed matches can be edited.",
+                )
             return redirect("matches:detail", pk=match.pk)
         raise PermissionDenied("You do not have permission to edit this match.")
 
