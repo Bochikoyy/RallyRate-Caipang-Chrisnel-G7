@@ -1,6 +1,7 @@
 import secrets
 
 from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
 from django.utils.text import slugify
@@ -26,7 +27,9 @@ class Club(models.Model):
     )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="created_clubs",
     )
     created_at = models.DateTimeField(auto_now_add=True)
@@ -183,8 +186,14 @@ class ClubEvent(models.Model):
         choices=MatchmakingMode.choices,
         default=MatchmakingMode.BALANCED,
     )
-    max_players = models.PositiveSmallIntegerField(default=16)
-    courts_count = models.PositiveSmallIntegerField(default=2)
+    max_players = models.PositiveSmallIntegerField(
+        default=16,
+        validators=[MinValueValidator(2), MaxValueValidator(128)],
+    )
+    courts_count = models.PositiveSmallIntegerField(
+        default=2,
+        validators=[MinValueValidator(1), MaxValueValidator(20)],
+    )
     status = models.CharField(
         max_length=16,
         choices=Status.choices,
@@ -193,7 +202,9 @@ class ClubEvent(models.Model):
     notes = models.TextField(blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="created_events",
     )
     created_at = models.DateTimeField(auto_now_add=True)
