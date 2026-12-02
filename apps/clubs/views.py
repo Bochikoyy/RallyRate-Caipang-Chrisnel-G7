@@ -646,17 +646,18 @@ def event_join(request, slug, event_id):
         messages.error(request, "This session is closed to new signups.")
         return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
-    if EventParticipant.objects.filter(event=event, user=request.user).exists():
-        messages.info(request, "You're already on the roster for this game.")
-        return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
+    with transaction.atomic():
+        if EventParticipant.objects.filter(event=event, user=request.user).exists():
+            messages.info(request, "You're already on the roster for this game.")
+            return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
-    active_count = event.participants.exclude(status=EventParticipant.Status.WAITLIST).count()
-    assigned_status = (
-        EventParticipant.Status.JOINED
-        if active_count < event.max_players
-        else EventParticipant.Status.WAITLIST
-    )
-    EventParticipant.objects.create(event=event, user=request.user, status=assigned_status)
+        active_count = event.participants.exclude(status=EventParticipant.Status.WAITLIST).count()
+        assigned_status = (
+            EventParticipant.Status.JOINED
+            if active_count < event.max_players
+            else EventParticipant.Status.WAITLIST
+        )
+        EventParticipant.objects.create(event=event, user=request.user, status=assigned_status)
     if assigned_status == EventParticipant.Status.WAITLIST:
         messages.warning(request, "Session is full — you've been added to the waitlist.")
     else:
@@ -671,17 +672,18 @@ def event_leave(request, slug, event_id):
     event = get_object_or_404(ClubEvent, pk=event_id, club=club)
     ep = EventParticipant.objects.filter(event=event, user=request.user).first()
     if ep:
-        was_active = ep.status != EventParticipant.Status.WAITLIST
-        ep.delete()
-        if was_active:
-            next_wait = (
-                event.participants.filter(status=EventParticipant.Status.WAITLIST)
-                .order_by("joined_at")
-                .first()
-            )
-            if next_wait:
-                next_wait.status = EventParticipant.Status.JOINED
-                next_wait.save(update_fields=["status"])
+        with transaction.atomic():
+            was_active = ep.status != EventParticipant.Status.WAITLIST
+            ep.delete()
+            if was_active:
+                next_wait = (
+                    event.participants.filter(status=EventParticipant.Status.WAITLIST)
+                    .order_by("joined_at")
+                    .first()
+                )
+                if next_wait:
+                    next_wait.status = EventParticipant.Status.JOINED
+                    next_wait.save(update_fields=["status"])
         messages.success(request, "You have left the session roster.")
     else:
         messages.info(request, "You are not currently on this session's roster.")
@@ -886,19 +888,20 @@ def event_record_score(request, slug, event_id, match_id):
         return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
     was_already_verified = match.status == Match.Status.VERIFIED
-    match.team_a_score = form.cleaned_data["team_a_score"]
-    match.team_b_score = form.cleaned_data["team_b_score"]
-    match.game_2_team_a = form.cleaned_data["game_2_team_a"]
-    match.game_2_team_b = form.cleaned_data["game_2_team_b"]
-    match.game_3_team_a = form.cleaned_data["game_3_team_a"]
-    match.game_3_team_b = form.cleaned_data["game_3_team_b"]
-    match.status = Match.Status.VERIFIED
-    match.verified_by = request.user
-    match.verified_at = timezone.now()
-    match.save()
+    with transaction.atomic():
+        match.team_a_score = form.cleaned_data["team_a_score"]
+        match.team_b_score = form.cleaned_data["team_b_score"]
+        match.game_2_team_a = form.cleaned_data["game_2_team_a"]
+        match.game_2_team_b = form.cleaned_data["game_2_team_b"]
+        match.game_3_team_a = form.cleaned_data["game_3_team_a"]
+        match.game_3_team_b = form.cleaned_data["game_3_team_b"]
+        match.status = Match.Status.VERIFIED
+        match.verified_by = request.user
+        match.verified_at = timezone.now()
+        match.save()
 
-    sync_event_games_played(event)
-    _sync_ratings(match=match, full_recalc=was_already_verified)
+        sync_event_games_played(event)
+        _sync_ratings(match=match, full_recalc=was_already_verified)
 
     match_players = [p.player for p in match.participants.select_related("player").all()]
     notify_users(
@@ -926,10 +929,11 @@ def event_delete_match(request, slug, event_id, match_id):
     match = get_object_or_404(Match, pk=match_id, event=event, club=club)
 
     was_verified = match.status == Match.Status.VERIFIED
-    match.delete()
-    sync_event_games_played(event)
-    if was_verified:
-        _sync_ratings(full_recalc=True)
+    with transaction.atomic():
+        match.delete()
+        sync_event_games_played(event)
+        if was_verified:
+            _sync_ratings(full_recalc=True)
     messages.success(request, "Match removed from session.")
     return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
