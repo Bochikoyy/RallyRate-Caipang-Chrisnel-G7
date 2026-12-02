@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 
@@ -18,14 +19,22 @@ class PlayerRatingProfile(models.Model):
         max_digits=4,
         decimal_places=3,
         default=STARTING_RATING,
+        validators=[MinValueValidator(MIN_RATING), MaxValueValidator(MAX_RATING)],
     )
     doubles_rating = models.DecimalField(
         max_digits=4,
         decimal_places=3,
         default=STARTING_RATING,
+        validators=[MinValueValidator(MIN_RATING), MaxValueValidator(MAX_RATING)],
     )
-    singles_reliability = models.PositiveSmallIntegerField(default=0)
-    doubles_reliability = models.PositiveSmallIntegerField(default=0)
+    singles_reliability = models.PositiveSmallIntegerField(
+        default=0,
+        validators=[MaxValueValidator(100)],
+    )
+    doubles_reliability = models.PositiveSmallIntegerField(
+        default=0,
+        validators=[MaxValueValidator(100)],
+    )
     singles_matches_count = models.PositiveIntegerField(default=0)
     doubles_matches_count = models.PositiveIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
@@ -66,8 +75,17 @@ class RatingHistory(models.Model):
         on_delete=models.CASCADE,
         related_name="rating_entries",
     )
-    match_type = models.CharField(max_length=10)
-    source = models.CharField(max_length=16)
+    MATCH_TYPE_CHOICES = [
+        ("singles", "Singles"),
+        ("doubles", "Doubles"),
+    ]
+    SOURCE_CHOICES = [
+        ("club_event", "Club event"),
+        ("casual_peer", "Peer match"),
+    ]
+
+    match_type = models.CharField(max_length=10, choices=MATCH_TYPE_CHOICES)
+    source = models.CharField(max_length=16, choices=SOURCE_CHOICES)
     rating_before = models.DecimalField(max_digits=4, decimal_places=3)
     rating_after = models.DecimalField(max_digits=4, decimal_places=3)
     delta = models.DecimalField(max_digits=5, decimal_places=3)
