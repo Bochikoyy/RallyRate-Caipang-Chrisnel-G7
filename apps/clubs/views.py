@@ -772,7 +772,7 @@ def event_remove_participant(request, slug, event_id, participant_id):
     if promoted_user is not None:
         notify_user(
             promoted_user,
-            category=Notification.Category.SESSION_EVENT,
+            category=Notification.Category.EVENT_CREATED,
             title=f"Spot opened in {event.title} ({club.name})",
             body="You've been promoted from the waitlist to the active session roster.",
             target_url=reverse("clubs:event_detail", kwargs={"slug": club.slug, "event_id": event.pk}),
