@@ -55,10 +55,26 @@ Django full-stack pickleball club, open-play matchmaking, match verification, an
    ```powershell
    python manage.py runserver
    ```
-7. Run the automated PostgreSQL test suite:
-   ```powershell
-   python manage.py test apps.accounts apps.clubs apps.matches apps.ratings --keepdb
-   ```
+
+## Running Automated Tests
+
+Run the full Django test suite (32 unit, integration, security, and hardening tests across `accounts`, `clubs`, `matches`, and `ratings`):
+
+```powershell
+python manage.py test
+```
+
+By default, `manage.py test` uses an isolated local SQLite test database so tests run quickly and reliably without touching production data. To run the test suite against Supabase PostgreSQL instead:
+
+```powershell
+$env:USE_POSTGRES_TESTS="true"
+python manage.py test --keepdb
+```
+
+## PD3 Hardening Highlights
+- **Validation & Error Handling:** Server-side validation on all core forms (`MatchForm`, `EventScoreForm`, `ClubForm`, `ClubEventForm`, `CustomEventMatchForm`, `ProfileForm`), business-rule enforcement (session capacity, future dates, win-by-2 pickleball rules, active-roster-only matchups), flash messages across actions, safe `get_object_or_404` lookups, and custom `404.html`, `500.html`, and `403.html` error pages.
+- **Security & Access Control:** `@login_required` on all protected views, view-level role & IDOR checks (outsiders blocked with `403`/`404`, non-managers blocked from editing disputed club matches), CSRF tokens on all POST forms, `@require_POST` on state-changing endpoints, zero raw SQL or `|safe` on user input, and `.env`-only secrets/`DEBUG`.
+- **Data Integrity & Performance:** `on_delete=models.SET_NULL` on creator/submitter foreign keys, model-level validators and choices, `transaction.atomic()` on multi-step writes, PRG redirects, `select_related`/`prefetch_related` query optimizations, and confirmation prompts on destructive/leave actions.
 
 ## Evaluation Test Accounts
 
