@@ -1,0 +1,91 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fdfcfb">
+  <title>Page Not Found · RallyRate</title>
+  <link rel="stylesheet" href="{% static 'css/site.css' %}?v=20261126-mobile-rebase">
+  <style>
+    .rr-error-shell {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: #fdfcfb;
+    }
+    .rr-error-card {
+      max-width: 480px;
+      width: 100%;
+      background: #ffffff;
+      border: 1px solid #ece7e2;
+      border-radius: 18px;
+      padding: 36px 32px;
+      text-align: center;
+      box-shadow: 0 10px 30px rgba(32, 24, 21, 0.06);
+    }
+    .rr-error-code {
+      display: inline-block;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #6e1d2a;
+      background: #f9ecef;
+      border-radius: 999px;
+      padding: 5px 12px;
+      margin-bottom: 14px;
+    }
+    .rr-error-card h1 {
+      margin: 0 0 10px;
+      font-size: 1.65rem;
+      color: #1f1b18;
+    }
+    .rr-error-card p {
+      margin: 0 0 24px;
+      color: #6b625c;
+      line-height: 1.55;
+      font-size: 0.96rem;
+    }
+    .rr-error-actions {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    .rr-error-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 10px 18px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.92rem;
+      text-decoration: none;
+    }
+    .rr-error-btn-primary {
+      background: #6e1d2a;
+      color: #ffffff;
+    }
+    .rr-error-btn-secondary {
+      background: #f4efec;
+      color: #2b2420;
+    }
+  </style>
+</head>
+<body>
+  <main class="rr-error-shell">
+    <section class="rr-error-card" role="alert">
+      <span class="rr-error-code">Error 404</span>
+      <h1>Court not found</h1>
+      <p>The page, club, session, or match you're looking for doesn't exist or may have been removed.</p>
+      <div class="rr-error-actions">
+        <a class="rr-error-btn rr-error-btn-primary" href="/">Return to Court Hub</a>
+        <a class="rr-error-btn rr-error-btn-secondary" href="/matches/">View Matches</a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
