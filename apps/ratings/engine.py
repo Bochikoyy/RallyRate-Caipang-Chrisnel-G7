@@ -191,6 +191,7 @@ def recalculate_all_ratings():
         Match.objects.filter(status=Match.Status.VERIFIED)
         .exclude(team_a_score__isnull=True)
         .exclude(team_b_score__isnull=True)
+        .prefetch_related("participants__player")
         .order_by("played_at", "verified_at", "id")
     )
     for m in verified_matches:

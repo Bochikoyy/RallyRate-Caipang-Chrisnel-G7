@@ -61,7 +61,7 @@ def generate_event_round(event, submitted_by):
             assigned_counts[p.player_id] = assigned_counts.get(p.player_id, 0) + 1
 
     eligible = list(
-        event.participants.select_related("user")
+        event.participants.select_related("user", "user__rating_profile")
         .exclude(status=EventParticipant.Status.WAITLIST)
         .order_by("games_played", "joined_at")
     )

@@ -86,14 +86,18 @@ def match_list(request):
 
     for match in matches:
         _decorate_match_for_player(match, request.user)
-        if match.is_club_manager(request.user):
+        if match.club_id and match.club_id in managed_ids:
             match.needs_action = match.status in (
                 Match.Status.SCHEDULED,
                 Match.Status.PENDING,
                 Match.Status.DISPUTED,
             )
         else:
-            match.needs_action = match.can_be_verified_by(request.user)
+            match.needs_action = (
+                match.has_scores
+                and match.status == Match.Status.PENDING
+                and match.is_opposing_player(request.user)
+            )
 
     context = {
         "matches": matches,

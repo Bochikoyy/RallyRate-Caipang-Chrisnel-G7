@@ -262,6 +262,11 @@ def club_detail(request, slug):
     club = get_object_or_404(Club.objects.select_related("created_by"), slug=slug)
     membership = club.membership_for(request.user)
     is_active_member = bool(membership and membership.status == ClubMembership.Status.ACTIVE)
+    is_manager = bool(
+        is_active_member
+        and membership.role in (ClubMembership.Role.HOST, ClubMembership.Role.CO_HOST)
+    )
+    is_host = bool(is_active_member and membership.role == ClubMembership.Role.HOST)
 
     if not club.is_public and not is_active_member:
         raise PermissionDenied("This club is invite-only. Join using the club's invite code.")
@@ -277,7 +282,7 @@ def club_detail(request, slug):
 
     pending_count = (
         club.memberships.filter(status=ClubMembership.Status.PENDING).count()
-        if club.is_manager(request.user)
+        if is_manager
         else 0
     )
 
@@ -294,7 +299,7 @@ def club_detail(request, slug):
         .order_by("-played_at", "-created_at")[:6]
     )
     disputed_club_matches = []
-    if club.is_manager(request.user):
+    if is_manager:
         disputed_club_matches = list(
             Match.objects.select_related("submitted_by", "disputed_by")
             .filter(club=club, status__in=[Match.Status.DISPUTED, Match.Status.PENDING])
@@ -308,8 +313,8 @@ def club_detail(request, slug):
             "club": club,
             "membership": membership,
             "is_member": is_active_member,
-            "is_manager": club.is_manager(request.user),
-            "is_host": club.is_host(request.user),
+            "is_manager": is_manager,
+            "is_host": is_host,
             "active_memberships": active_memberships,
             "member_count": len(active_memberships),
             "pending_count": pending_count,
