@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.core.validators import MaxValueValidator
 from django.db import models
 from django.utils import timezone
 
@@ -42,7 +43,9 @@ class Match(models.Model):
 
     submitted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="submitted_matches",
     )
     match_type = models.CharField(
@@ -52,12 +55,12 @@ class Match(models.Model):
     )
     played_at = models.DateField(default=timezone.localdate)
     location = models.CharField(max_length=150)
-    team_a_score = models.PositiveSmallIntegerField(null=True, blank=True)
-    team_b_score = models.PositiveSmallIntegerField(null=True, blank=True)
-    game_2_team_a = models.PositiveSmallIntegerField(null=True, blank=True)
-    game_2_team_b = models.PositiveSmallIntegerField(null=True, blank=True)
-    game_3_team_a = models.PositiveSmallIntegerField(null=True, blank=True)
-    game_3_team_b = models.PositiveSmallIntegerField(null=True, blank=True)
+    team_a_score = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MaxValueValidator(99)])
+    team_b_score = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MaxValueValidator(99)])
+    game_2_team_a = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MaxValueValidator(99)])
+    game_2_team_b = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MaxValueValidator(99)])
+    game_3_team_a = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MaxValueValidator(99)])
+    game_3_team_b = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MaxValueValidator(99)])
     status = models.CharField(
         max_length=12,
         choices=Status.choices,
@@ -239,6 +242,8 @@ class Match(models.Model):
             return False
         if self.is_club_manager(user):
             return True
+        if self.club_id is not None and self.status == self.Status.DISPUTED:
+            return False
         if self.status in (self.Status.PENDING, self.Status.DISPUTED):
             return self.submitted_by_id == user.id or self.participant_team_for(user) is not None
         return False

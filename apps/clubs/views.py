@@ -190,9 +190,11 @@ def join_club(request, slug):
     if existing:
         if existing.status == ClubMembership.Status.ACTIVE:
             messages.info(request, f"You are already a member of {club.name}.")
-        else:
-            messages.info(request, f"Your request to join {club.name} is awaiting host approval.")
-        return redirect("clubs:detail", slug=club.slug)
+            return redirect("clubs:detail", slug=club.slug)
+        messages.info(request, f"Your request to join {club.name} is awaiting host approval.")
+        if club.is_public:
+            return redirect("clubs:detail", slug=club.slug)
+        return redirect("clubs:hub")
 
     if club.is_public:
         ClubMembership.objects.create(
@@ -235,6 +237,7 @@ def leave_club(request, slug):
     club = get_object_or_404(Club, slug=slug)
     membership = club.membership_for(request.user)
     if not membership:
+        messages.info(request, "You are not a member of this club.")
         return redirect("clubs:hub")
 
     if membership.role == ClubMembership.Role.HOST and membership.status == ClubMembership.Status.ACTIVE:
@@ -259,6 +262,11 @@ def club_detail(request, slug):
     club = get_object_or_404(Club.objects.select_related("created_by"), slug=slug)
     membership = club.membership_for(request.user)
     is_active_member = bool(membership and membership.status == ClubMembership.Status.ACTIVE)
+    is_manager = bool(
+        is_active_member
+        and membership.role in (ClubMembership.Role.HOST, ClubMembership.Role.CO_HOST)
+    )
+    is_host = bool(is_active_member and membership.role == ClubMembership.Role.HOST)
 
     if not club.is_public and not is_active_member:
         raise PermissionDenied("This club is invite-only. Join using the club's invite code.")
@@ -274,7 +282,7 @@ def club_detail(request, slug):
 
     pending_count = (
         club.memberships.filter(status=ClubMembership.Status.PENDING).count()
-        if club.is_manager(request.user)
+        if is_manager
         else 0
     )
 
@@ -291,7 +299,7 @@ def club_detail(request, slug):
         .order_by("-played_at", "-created_at")[:6]
     )
     disputed_club_matches = []
-    if club.is_manager(request.user):
+    if is_manager:
         disputed_club_matches = list(
             Match.objects.select_related("submitted_by", "disputed_by")
             .filter(club=club, status__in=[Match.Status.DISPUTED, Match.Status.PENDING])
@@ -305,8 +313,8 @@ def club_detail(request, slug):
             "club": club,
             "membership": membership,
             "is_member": is_active_member,
-            "is_manager": club.is_manager(request.user),
-            "is_host": club.is_host(request.user),
+            "is_manager": is_manager,
+            "is_host": is_host,
             "active_memberships": active_memberships,
             "member_count": len(active_memberships),
             "pending_count": pending_count,
@@ -415,6 +423,8 @@ def update_member_role(request, slug, membership_id):
             request,
             f"Updated {_display_name(target.user)} to {target.get_role_display()}.",
         )
+    else:
+        messages.error(request, "Invalid member role selected.")
     return redirect("clubs:manage", slug=club.slug)
 
 
@@ -641,17 +651,18 @@ def event_join(request, slug, event_id):
         messages.error(request, "This session is closed to new signups.")
         return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
-    if EventParticipant.objects.filter(event=event, user=request.user).exists():
-        messages.info(request, "You're already on the roster for this game.")
-        return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
+    with transaction.atomic():
+        if EventParticipant.objects.filter(event=event, user=request.user).exists():
+            messages.info(request, "You're already on the roster for this game.")
+            return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
-    active_count = event.participants.exclude(status=EventParticipant.Status.WAITLIST).count()
-    assigned_status = (
-        EventParticipant.Status.JOINED
-        if active_count < event.max_players
-        else EventParticipant.Status.WAITLIST
-    )
-    EventParticipant.objects.create(event=event, user=request.user, status=assigned_status)
+        active_count = event.participants.exclude(status=EventParticipant.Status.WAITLIST).count()
+        assigned_status = (
+            EventParticipant.Status.JOINED
+            if active_count < event.max_players
+            else EventParticipant.Status.WAITLIST
+        )
+        EventParticipant.objects.create(event=event, user=request.user, status=assigned_status)
     if assigned_status == EventParticipant.Status.WAITLIST:
         messages.warning(request, "Session is full — you've been added to the waitlist.")
     else:
@@ -666,18 +677,21 @@ def event_leave(request, slug, event_id):
     event = get_object_or_404(ClubEvent, pk=event_id, club=club)
     ep = EventParticipant.objects.filter(event=event, user=request.user).first()
     if ep:
-        was_active = ep.status != EventParticipant.Status.WAITLIST
-        ep.delete()
-        if was_active:
-            next_wait = (
-                event.participants.filter(status=EventParticipant.Status.WAITLIST)
-                .order_by("joined_at")
-                .first()
-            )
-            if next_wait:
-                next_wait.status = EventParticipant.Status.JOINED
-                next_wait.save(update_fields=["status"])
+        with transaction.atomic():
+            was_active = ep.status != EventParticipant.Status.WAITLIST
+            ep.delete()
+            if was_active:
+                next_wait = (
+                    event.participants.filter(status=EventParticipant.Status.WAITLIST)
+                    .order_by("joined_at")
+                    .first()
+                )
+                if next_wait:
+                    next_wait.status = EventParticipant.Status.JOINED
+                    next_wait.save(update_fields=["status"])
         messages.success(request, "You have left the session roster.")
+    else:
+        messages.info(request, "You are not currently on this session's roster.")
     return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
 
@@ -688,19 +702,47 @@ def event_add_member(request, slug, event_id):
     _require_club_manager(club, request.user)
     event = get_object_or_404(ClubEvent, pk=event_id, club=club)
 
-    user_id = request.POST.get("user_id")
+    if event.status in (ClubEvent.Status.COMPLETED, ClubEvent.Status.CANCELLED):
+        messages.error(request, "Cannot add players to a completed or cancelled session.")
+        return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
+
+    raw_user_id = (request.POST.get("user_id") or "").strip()
+    try:
+        user_id = int(raw_user_id)
+    except (TypeError, ValueError):
+        messages.error(request, "Please select a valid club member to add.")
+        return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
+
     member_user = get_object_or_404(
         User,
         pk=user_id,
         club_memberships__club=club,
         club_memberships__status=ClubMembership.Status.ACTIVE,
     )
-    EventParticipant.objects.get_or_create(
-        event=event,
-        user=member_user,
-        defaults={"status": EventParticipant.Status.CHECKED_IN},
-    )
-    messages.success(request, f"Added {_display_name(member_user)} to the game.")
+    with transaction.atomic():
+        if EventParticipant.objects.filter(event=event, user=member_user).exists():
+            messages.info(request, f"{_display_name(member_user)} is already on the session roster.")
+            return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
+
+        active_count = event.participants.exclude(status=EventParticipant.Status.WAITLIST).count()
+        assigned_status = (
+            EventParticipant.Status.CHECKED_IN
+            if active_count < event.max_players
+            else EventParticipant.Status.WAITLIST
+        )
+        EventParticipant.objects.create(
+            event=event,
+            user=member_user,
+            status=assigned_status,
+        )
+
+    if assigned_status == EventParticipant.Status.WAITLIST:
+        messages.warning(
+            request,
+            f"Session is full — added {_display_name(member_user)} to the waitlist.",
+        )
+    else:
+        messages.success(request, f"Added {_display_name(member_user)} to the game.")
     return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
 
@@ -712,8 +754,36 @@ def event_remove_participant(request, slug, event_id, participant_id):
     event = get_object_or_404(ClubEvent, pk=event_id, club=club)
     ep = get_object_or_404(EventParticipant.objects.select_related("user"), pk=participant_id, event=event)
     name = _display_name(ep.user)
-    ep.delete()
-    messages.success(request, f"Removed {name} from the session.")
+    promoted_user = None
+    with transaction.atomic():
+        was_active = ep.status != EventParticipant.Status.WAITLIST
+        ep.delete()
+        if was_active:
+            next_wait = (
+                event.participants.select_related("user")
+                .filter(status=EventParticipant.Status.WAITLIST)
+                .order_by("joined_at")
+                .first()
+            )
+            if next_wait:
+                next_wait.status = EventParticipant.Status.JOINED
+                next_wait.save(update_fields=["status"])
+                promoted_user = next_wait.user
+    if promoted_user is not None:
+        notify_user(
+            promoted_user,
+            category=Notification.Category.EVENT_CREATED,
+            title=f"Spot opened in {event.title} ({club.name})",
+            body="You've been promoted from the waitlist to the active session roster.",
+            target_url=reverse("clubs:event_detail", kwargs={"slug": club.slug, "event_id": event.pk}),
+            actor=request.user,
+        )
+        messages.success(
+            request,
+            f"Removed {name} from the session and promoted {_display_name(promoted_user)} from the waitlist.",
+        )
+    else:
+        messages.success(request, f"Removed {name} from the session.")
     return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
 
@@ -723,6 +793,10 @@ def event_generate_matches(request, slug, event_id):
     club = get_object_or_404(Club, slug=slug)
     _require_club_manager(club, request.user)
     event = get_object_or_404(ClubEvent, pk=event_id, club=club)
+
+    if event.status in (ClubEvent.Status.COMPLETED, ClubEvent.Status.CANCELLED):
+        messages.error(request, "Cannot generate matches for a completed or cancelled session.")
+        return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
     created = generate_event_round(event, submitted_by=request.user)
     if not created:
@@ -755,6 +829,10 @@ def event_custom_match(request, slug, event_id):
     club = get_object_or_404(Club, slug=slug)
     _require_club_manager(club, request.user)
     event = get_object_or_404(ClubEvent, pk=event_id, club=club)
+
+    if event.status in (ClubEvent.Status.COMPLETED, ClubEvent.Status.CANCELLED):
+        messages.error(request, "Cannot add matchups to a completed or cancelled session.")
+        return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
     form = CustomEventMatchForm(request.POST, event=event)
     if not form.is_valid():
@@ -815,19 +893,20 @@ def event_record_score(request, slug, event_id, match_id):
         return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
     was_already_verified = match.status == Match.Status.VERIFIED
-    match.team_a_score = form.cleaned_data["team_a_score"]
-    match.team_b_score = form.cleaned_data["team_b_score"]
-    match.game_2_team_a = form.cleaned_data["game_2_team_a"]
-    match.game_2_team_b = form.cleaned_data["game_2_team_b"]
-    match.game_3_team_a = form.cleaned_data["game_3_team_a"]
-    match.game_3_team_b = form.cleaned_data["game_3_team_b"]
-    match.status = Match.Status.VERIFIED
-    match.verified_by = request.user
-    match.verified_at = timezone.now()
-    match.save()
+    with transaction.atomic():
+        match.team_a_score = form.cleaned_data["team_a_score"]
+        match.team_b_score = form.cleaned_data["team_b_score"]
+        match.game_2_team_a = form.cleaned_data["game_2_team_a"]
+        match.game_2_team_b = form.cleaned_data["game_2_team_b"]
+        match.game_3_team_a = form.cleaned_data["game_3_team_a"]
+        match.game_3_team_b = form.cleaned_data["game_3_team_b"]
+        match.status = Match.Status.VERIFIED
+        match.verified_by = request.user
+        match.verified_at = timezone.now()
+        match.save()
 
-    sync_event_games_played(event)
-    _sync_ratings(match=match, full_recalc=was_already_verified)
+        sync_event_games_played(event)
+        _sync_ratings(match=match, full_recalc=was_already_verified)
 
     match_players = [p.player for p in match.participants.select_related("player").all()]
     notify_users(
@@ -855,10 +934,11 @@ def event_delete_match(request, slug, event_id, match_id):
     match = get_object_or_404(Match, pk=match_id, event=event, club=club)
 
     was_verified = match.status == Match.Status.VERIFIED
-    match.delete()
-    sync_event_games_played(event)
-    if was_verified:
-        _sync_ratings(full_recalc=True)
+    with transaction.atomic():
+        match.delete()
+        sync_event_games_played(event)
+        if was_verified:
+            _sync_ratings(full_recalc=True)
     messages.success(request, "Match removed from session.")
     return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
@@ -875,6 +955,8 @@ def event_status(request, slug, event_id):
         event.status = new_status
         event.save(update_fields=["status", "updated_at"])
         messages.success(request, f"Session marked as {event.get_status_display()}.")
+    else:
+        messages.error(request, "Invalid session status selected.")
     return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
 

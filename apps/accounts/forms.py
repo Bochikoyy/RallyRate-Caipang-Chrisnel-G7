@@ -1,3 +1,5 @@
+import re
+
 from django import forms
 from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
 from .models import User
@@ -110,6 +112,17 @@ class ProfileForm(forms.ModelForm):
         if qs.exists():
             raise forms.ValidationError("Another account is already using this email address.")
         return email
+
+    def clean_phone_number(self):
+        phone = (self.cleaned_data.get("phone_number") or "").strip()
+        if not phone:
+            return ""
+        digits = re.sub(r"\D", "", phone)
+        if not re.fullmatch(r"[\d\s+\-().]{7,30}", phone) or len(digits) < 7 or len(digits) > 15:
+            raise forms.ValidationError(
+                "Enter a valid phone number (7–15 digits; spaces, +, -, and parentheses allowed)."
+            )
+        return phone
 
     def clean(self):
         cleaned = super().clean()

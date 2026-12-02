@@ -262,3 +262,147 @@ class MatchCRUDAndClubHostTests(TestCase):
         # Once verified, casual peer match is locked from further player edits
         self.assertFalse(match.can_be_modified_by(self.player_a1))
         self.assertFalse(match.can_be_modified_by(self.player_b1))
+
+
+class PD3HardeningSecurityAndIntegrityTests(TestCase):
+    def setUp(self):
+        self.password = "StrongPass123!"
+        self.host = User.objects.create_user(
+            email="pd3host@rallyrate.test",
+            password=self.password,
+            first_name="Host",
+            last_name="Admin",
+        )
+        self.player_a = User.objects.create_user(
+            email="pd3a@rallyrate.test",
+            password=self.password,
+            first_name="Player",
+            last_name="Alpha",
+        )
+        self.player_b = User.objects.create_user(
+            email="pd3b@rallyrate.test",
+            password=self.password,
+            first_name="Player",
+            last_name="Beta",
+        )
+        self.outsider = User.objects.create_user(
+            email="pd3out@rallyrate.test",
+            password=self.password,
+            first_name="Outside",
+            last_name="User",
+        )
+
+    def _make_peer_singles(self, status=Match.Status.PENDING, club=None):
+        match = Match.objects.create(
+            club=club,
+            source=Match.Source.CLUB_EVENT if club else Match.Source.CASUAL_PEER,
+            submitted_by=self.player_a,
+            match_type=Match.MatchType.SINGLES,
+            played_at=timezone.localdate(),
+            location="Hardening Court 1",
+            team_a_score=11,
+            team_b_score=7,
+            status=status,
+        )
+        MatchParticipant.objects.create(match=match, player=self.player_a, team=MatchParticipant.Team.TEAM_A)
+        MatchParticipant.objects.create(match=match, player=self.player_b, team=MatchParticipant.Team.TEAM_B)
+        return match
+
+    def test_core_views_require_login(self):
+        protected_urls = [
+            reverse("accounts:dashboard"),
+            reverse("accounts:profile"),
+            reverse("accounts:notifications"),
+            reverse("matches:list"),
+            reverse("matches:create"),
+            reverse("clubs:hub"),
+            reverse("clubs:create"),
+            reverse("ratings:history"),
+            reverse("global_leaderboard"),
+        ]
+        login_url = reverse("accounts:login")
+        for url in protected_urls:
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 302, f"Expected redirect to login for {url}")
+            self.assertTrue(resp["Location"].startswith(login_url))
+
+    def test_outsider_blocked_from_viewing_editing_or_deleting_other_users_match(self):
+        match = self._make_peer_singles()
+        self.client.force_login(self.outsider)
+
+        self.assertEqual(self.client.get(reverse("matches:detail", args=[match.pk])).status_code, 403)
+        self.assertEqual(self.client.get(reverse("matches:update", args=[match.pk])).status_code, 403)
+        self.assertEqual(self.client.post(reverse("matches:delete", args=[match.pk])).status_code, 403)
+        self.assertEqual(self.client.post(reverse("matches:verify", args=[match.pk])).status_code, 403)
+        self.assertTrue(Match.objects.filter(pk=match.pk).exists())
+
+    def test_non_manager_cannot_edit_disputed_club_match(self):
+        club = Club.objects.create(
+            name="Dispute Guard Club",
+            home_court="Court 9",
+            is_public=True,
+            created_by=self.host,
+        )
+        ClubMembership.objects.create(club=club, user=self.host, role=ClubMembership.Role.HOST)
+        ClubMembership.objects.create(club=club, user=self.player_a, role=ClubMembership.Role.MEMBER)
+        ClubMembership.objects.create(club=club, user=self.player_b, role=ClubMembership.Role.MEMBER)
+
+        match = self._make_peer_singles(status=Match.Status.DISPUTED, club=club)
+        match.disputed_by = self.player_b
+        match.dispute_reason = "Scoreboard showed 11-9 instead of 11-7."
+        match.save(update_fields=["disputed_by", "dispute_reason"])
+
+        self.client.force_login(self.player_a)
+        resp = self.client.post(
+            reverse("matches:update", args=[match.pk]),
+            {
+                "match_type": Match.MatchType.SINGLES,
+                "played_at": timezone.localdate().isoformat(),
+                "location": "Hardening Court 1",
+                "opponent_1": self.player_b.pk,
+                "team_a_score": 11,
+                "team_b_score": 5,
+            },
+        )
+        self.assertRedirects(resp, reverse("matches:detail", args=[match.pk]))
+        match.refresh_from_db()
+        self.assertEqual(match.status, Match.Status.DISPUTED)
+        self.assertEqual(match.team_b_score, 7)
+
+        # Club host CAN still edit/resolve the disputed club match
+        self.assertTrue(match.can_be_modified_by(self.host))
+
+    def test_state_changing_match_endpoints_reject_get_requests(self):
+        match = self._make_peer_singles()
+        self.client.force_login(self.player_b)
+        self.assertEqual(self.client.get(reverse("matches:verify", args=[match.pk])).status_code, 405)
+        self.assertEqual(self.client.get(reverse("matches:dispute", args=[match.pk])).status_code, 405)
+
+    def test_match_score_upper_bound_and_invalid_id_returns_404(self):
+        self.client.force_login(self.player_a)
+        resp = self.client.post(
+            reverse("matches:create"),
+            {
+                "match_type": Match.MatchType.SINGLES,
+                "played_at": timezone.localdate().isoformat(),
+                "location": "Court 3",
+                "opponent_1": self.player_b.pk,
+                "team_a_score": 150,
+                "team_b_score": 10,
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(Match.objects.count(), 0)
+
+        with self.settings(DEBUG=False, ALLOWED_HOSTS=["testserver", "localhost", "127.0.0.1"]):
+            not_found = self.client.get(reverse("matches:detail", args=[999999]))
+            self.assertEqual(not_found.status_code, 404)
+            self.assertContains(not_found, "Court not found", status_code=404)
+
+    def test_deleting_submitter_preserves_verified_match_via_set_null(self):
+        match = self._make_peer_singles(status=Match.Status.VERIFIED)
+        match_pk = match.pk
+        self.player_a.delete()
+        preserved = Match.objects.get(pk=match_pk)
+        self.assertIsNone(preserved.submitted_by)
+

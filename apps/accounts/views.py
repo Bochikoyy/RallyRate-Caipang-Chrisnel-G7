@@ -116,7 +116,11 @@ def notification_open(request, pk):
 @login_required
 @require_POST
 def notifications_mark_all_read(request):
-    Notification.objects.filter(recipient=request.user, is_read=False).update(is_read=True)
+    updated = Notification.objects.filter(recipient=request.user, is_read=False).update(is_read=True)
+    if updated:
+        messages.success(request, "All notifications marked as read.")
+    else:
+        messages.info(request, "You have no unread notifications.")
     next_url = (request.POST.get("next") or "").strip()
     if next_url and url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
         return redirect(next_url)

@@ -1,6 +1,7 @@
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -85,14 +86,18 @@ def match_list(request):
 
     for match in matches:
         _decorate_match_for_player(match, request.user)
-        if match.is_club_manager(request.user):
+        if match.club_id and match.club_id in managed_ids:
             match.needs_action = match.status in (
                 Match.Status.SCHEDULED,
                 Match.Status.PENDING,
                 Match.Status.DISPUTED,
             )
         else:
-            match.needs_action = match.can_be_verified_by(request.user)
+            match.needs_action = (
+                match.has_scores
+                and match.status == Match.Status.PENDING
+                and match.is_opposing_player(request.user)
+            )
 
     context = {
         "matches": matches,
@@ -182,10 +187,16 @@ def match_update(request, pk):
         raise PermissionDenied("You do not have permission to edit this match.")
     if not match.can_be_modified_by(request.user):
         if match.submitted_by_id == request.user.id or match.participant_team_for(request.user) is not None:
-            messages.error(
-                request,
-                "Verified matches are locked. Only pending or disputed matches can be edited.",
-            )
+            if match.club_id is not None and match.status == Match.Status.DISPUTED:
+                messages.error(
+                    request,
+                    "Disputed club matches can only be edited or resolved by a club host or co-host.",
+                )
+            else:
+                messages.error(
+                    request,
+                    "Verified matches are locked. Only pending or disputed matches can be edited.",
+                )
             return redirect("matches:detail", pk=match.pk)
         raise PermissionDenied("You do not have permission to edit this match.")
 
@@ -193,20 +204,22 @@ def match_update(request, pk):
     form = MatchForm(request.POST or None, instance=match, user=request.user)
     if request.method == "POST" and form.is_valid():
         if form.can_pick_lead:
-            updated_match = form.save_with_participants(submitted_by=match.submitted_by)
-            if was_verified or updated_match.status == Match.Status.VERIFIED:
-                _trigger_rating_sync(match=updated_match, full_recalc=was_verified)
+            with transaction.atomic():
+                updated_match = form.save_with_participants(submitted_by=match.submitted_by)
+                if was_verified or updated_match.status == Match.Status.VERIFIED:
+                    _trigger_rating_sync(match=updated_match, full_recalc=was_verified)
             messages.success(request, "Match details updated.")
         else:
-            updated_match = form.save_with_participants(submitted_by=request.user)
-            if was_verified:
-                _trigger_rating_sync(full_recalc=True)
-            detail_url = reverse("matches:detail", kwargs={"pk": updated_match.pk})
-            Notification.objects.filter(
-                recipient=request.user,
-                target_url=detail_url,
-                is_read=False,
-            ).update(is_read=True)
+            with transaction.atomic():
+                updated_match = form.save_with_participants(submitted_by=request.user)
+                if was_verified:
+                    _trigger_rating_sync(full_recalc=True)
+                detail_url = reverse("matches:detail", kwargs={"pk": updated_match.pk})
+                Notification.objects.filter(
+                    recipient=request.user,
+                    target_url=detail_url,
+                    is_read=False,
+                ).update(is_read=True)
             actor_label = _notif_name(request.user)
             opponents = [p.player for p in updated_match.team_b_participants]
             notify_users(
@@ -253,14 +266,15 @@ def match_delete(request, pk):
         was_verified = match.status == Match.Status.VERIFIED
         event = match.event
         detail_url = reverse("matches:detail", kwargs={"pk": match.pk})
-        Notification.objects.filter(target_url=detail_url).delete()
-        match.delete()
-        if event is not None:
-            from apps.clubs.services import sync_event_games_played
+        with transaction.atomic():
+            Notification.objects.filter(target_url=detail_url).delete()
+            match.delete()
+            if event is not None:
+                from apps.clubs.services import sync_event_games_played
 
-            sync_event_games_played(event)
-        if was_verified:
-            _trigger_rating_sync(full_recalc=True)
+                sync_event_games_played(event)
+            if was_verified:
+                _trigger_rating_sync(full_recalc=True)
         messages.success(request, "Match deleted.")
         return redirect("matches:list")
 
@@ -278,17 +292,20 @@ def match_verify(request, pk):
         return redirect("matches:detail", pk=match.pk)
 
     was_disputed = match.status == Match.Status.DISPUTED
-    match.status = Match.Status.VERIFIED
-    match.verified_by = request.user
-    match.verified_at = timezone.now()
-    match.save(update_fields=["status", "verified_by", "verified_at", "updated_at"])
-
-    _trigger_rating_sync(match=match)
-
     detail_url = reverse("matches:detail", kwargs={"pk": match.pk})
-    Notification.objects.filter(recipient=request.user, target_url=detail_url, is_read=False).update(is_read=True)
+    with transaction.atomic():
+        match.status = Match.Status.VERIFIED
+        match.verified_by = request.user
+        match.verified_at = timezone.now()
+        match.save(update_fields=["status", "verified_by", "verified_at", "updated_at"])
+
+        _trigger_rating_sync(match=match)
+
+        Notification.objects.filter(recipient=request.user, target_url=detail_url, is_read=False).update(is_read=True)
     actor_label = _notif_name(request.user)
-    involved_users = [p.player for p in match.participants.all()] + [match.submitted_by]
+    involved_users = [p.player for p in match.participants.all()]
+    if match.submitted_by is not None:
+        involved_users.append(match.submitted_by)
     notify_users(
         involved_users,
         category=Notification.Category.MATCH_VERIFIED,
@@ -317,25 +334,28 @@ def match_dispute(request, pk):
 
     dispute_form = MatchDisputeForm(request.POST)
     if dispute_form.is_valid():
-        match.status = Match.Status.DISPUTED
-        match.disputed_by = request.user
-        match.dispute_reason = dispute_form.cleaned_data["dispute_reason"]
-        match.verified_by = None
-        match.verified_at = None
-        match.save(
-            update_fields=[
-                "status",
-                "disputed_by",
-                "dispute_reason",
-                "verified_by",
-                "verified_at",
-                "updated_at",
-            ]
-        )
         detail_url = reverse("matches:detail", kwargs={"pk": match.pk})
-        Notification.objects.filter(recipient=request.user, target_url=detail_url, is_read=False).update(is_read=True)
+        with transaction.atomic():
+            match.status = Match.Status.DISPUTED
+            match.disputed_by = request.user
+            match.dispute_reason = dispute_form.cleaned_data["dispute_reason"]
+            match.verified_by = None
+            match.verified_at = None
+            match.save(
+                update_fields=[
+                    "status",
+                    "disputed_by",
+                    "dispute_reason",
+                    "verified_by",
+                    "verified_at",
+                    "updated_at",
+                ]
+            )
+            Notification.objects.filter(recipient=request.user, target_url=detail_url, is_read=False).update(is_read=True)
         actor_label = _notif_name(request.user)
-        recipients = [p.player for p in match.participants.all()] + [match.submitted_by]
+        recipients = [p.player for p in match.participants.all()]
+        if match.submitted_by is not None:
+            recipients.append(match.submitted_by)
         if match.club_id:
             mgr_users = [
                 m.user

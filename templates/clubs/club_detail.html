@@ -216,7 +216,7 @@
       {% endif %}
 
       {% if is_member and not is_host %}
-        <form method="post" action="{% url 'clubs:leave' club.slug %}" style="margin-top: 18px;">
+        <form method="post" action="{% url 'clubs:leave' club.slug %}" style="margin-top: 18px;" onsubmit="return confirm('Leave {{ club.name|escapejs }}? You will lose access to member-only sessions.');">
           {% csrf_token %}
           <button class="ws-btn ws-btn-outline ws-submit-full" type="submit">Leave club</button>
         </form>

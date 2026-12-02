@@ -1,5 +1,6 @@
 from django import forms
 from django.contrib.auth import get_user_model
+from django.core.validators import MaxValueValidator
 from django.db import transaction
 from django.utils import timezone
 
@@ -82,6 +83,17 @@ class MatchForm(forms.ModelForm):
         self.user = user
         self.fields["team_a_score"].required = True
         self.fields["team_b_score"].required = True
+        for score_field_name in (
+            "team_a_score",
+            "team_b_score",
+            "game_2_team_a",
+            "game_2_team_b",
+            "game_3_team_a",
+            "game_3_team_b",
+        ):
+            self.fields[score_field_name].validators.append(
+                MaxValueValidator(99, message="Score cannot exceed 99 points.")
+            )
 
         self.can_pick_lead = bool(
             self.instance
@@ -95,6 +107,7 @@ class MatchForm(forms.ModelForm):
             self.fields["match_type"].initial = Match.MatchType.DOUBLES
 
         if self.can_pick_lead:
+            self.fields["team_a_player_1"].required = True
             self.fields["team_a_player_1"].queryset = active_users
             self.fields["partner"].queryset = active_users
             self.fields["opponent_1"].queryset = active_users
