@@ -688,19 +688,47 @@ def event_add_member(request, slug, event_id):
     _require_club_manager(club, request.user)
     event = get_object_or_404(ClubEvent, pk=event_id, club=club)
 
-    user_id = request.POST.get("user_id")
+    if event.status in (ClubEvent.Status.COMPLETED, ClubEvent.Status.CANCELLED):
+        messages.error(request, "Cannot add players to a completed or cancelled session.")
+        return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
+
+    raw_user_id = (request.POST.get("user_id") or "").strip()
+    try:
+        user_id = int(raw_user_id)
+    except (TypeError, ValueError):
+        messages.error(request, "Please select a valid club member to add.")
+        return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
+
     member_user = get_object_or_404(
         User,
         pk=user_id,
         club_memberships__club=club,
         club_memberships__status=ClubMembership.Status.ACTIVE,
     )
-    EventParticipant.objects.get_or_create(
-        event=event,
-        user=member_user,
-        defaults={"status": EventParticipant.Status.CHECKED_IN},
-    )
-    messages.success(request, f"Added {_display_name(member_user)} to the game.")
+    with transaction.atomic():
+        if EventParticipant.objects.filter(event=event, user=member_user).exists():
+            messages.info(request, f"{_display_name(member_user)} is already on the session roster.")
+            return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
+
+        active_count = event.participants.exclude(status=EventParticipant.Status.WAITLIST).count()
+        assigned_status = (
+            EventParticipant.Status.CHECKED_IN
+            if active_count < event.max_players
+            else EventParticipant.Status.WAITLIST
+        )
+        EventParticipant.objects.create(
+            event=event,
+            user=member_user,
+            status=assigned_status,
+        )
+
+    if assigned_status == EventParticipant.Status.WAITLIST:
+        messages.warning(
+            request,
+            f"Session is full — added {_display_name(member_user)} to the waitlist.",
+        )
+    else:
+        messages.success(request, f"Added {_display_name(member_user)} to the game.")
     return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
 
