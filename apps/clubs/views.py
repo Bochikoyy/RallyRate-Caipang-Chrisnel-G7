@@ -190,9 +190,11 @@ def join_club(request, slug):
     if existing:
         if existing.status == ClubMembership.Status.ACTIVE:
             messages.info(request, f"You are already a member of {club.name}.")
-        else:
-            messages.info(request, f"Your request to join {club.name} is awaiting host approval.")
-        return redirect("clubs:detail", slug=club.slug)
+            return redirect("clubs:detail", slug=club.slug)
+        messages.info(request, f"Your request to join {club.name} is awaiting host approval.")
+        if club.is_public:
+            return redirect("clubs:detail", slug=club.slug)
+        return redirect("clubs:hub")
 
     if club.is_public:
         ClubMembership.objects.create(
@@ -740,8 +742,36 @@ def event_remove_participant(request, slug, event_id, participant_id):
     event = get_object_or_404(ClubEvent, pk=event_id, club=club)
     ep = get_object_or_404(EventParticipant.objects.select_related("user"), pk=participant_id, event=event)
     name = _display_name(ep.user)
-    ep.delete()
-    messages.success(request, f"Removed {name} from the session.")
+    promoted_user = None
+    with transaction.atomic():
+        was_active = ep.status != EventParticipant.Status.WAITLIST
+        ep.delete()
+        if was_active:
+            next_wait = (
+                event.participants.select_related("user")
+                .filter(status=EventParticipant.Status.WAITLIST)
+                .order_by("joined_at")
+                .first()
+            )
+            if next_wait:
+                next_wait.status = EventParticipant.Status.JOINED
+                next_wait.save(update_fields=["status"])
+                promoted_user = next_wait.user
+    if promoted_user is not None:
+        notify_user(
+            promoted_user,
+            category=Notification.Category.SESSION_EVENT,
+            title=f"Spot opened in {event.title} ({club.name})",
+            body="You've been promoted from the waitlist to the active session roster.",
+            target_url=reverse("clubs:event_detail", kwargs={"slug": club.slug, "event_id": event.pk}),
+            actor=request.user,
+        )
+        messages.success(
+            request,
+            f"Removed {name} from the session and promoted {_display_name(promoted_user)} from the waitlist.",
+        )
+    else:
+        messages.success(request, f"Removed {name} from the session.")
     return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
 
