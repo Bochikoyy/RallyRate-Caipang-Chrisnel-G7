@@ -237,6 +237,7 @@ def leave_club(request, slug):
     club = get_object_or_404(Club, slug=slug)
     membership = club.membership_for(request.user)
     if not membership:
+        messages.info(request, "You are not a member of this club.")
         return redirect("clubs:hub")
 
     if membership.role == ClubMembership.Role.HOST and membership.status == ClubMembership.Status.ACTIVE:
@@ -417,6 +418,8 @@ def update_member_role(request, slug, membership_id):
             request,
             f"Updated {_display_name(target.user)} to {target.get_role_display()}.",
         )
+    else:
+        messages.error(request, "Invalid member role selected.")
     return redirect("clubs:manage", slug=club.slug)
 
 
@@ -680,6 +683,8 @@ def event_leave(request, slug, event_id):
                 next_wait.status = EventParticipant.Status.JOINED
                 next_wait.save(update_fields=["status"])
         messages.success(request, "You have left the session roster.")
+    else:
+        messages.info(request, "You are not currently on this session's roster.")
     return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
 
@@ -782,6 +787,10 @@ def event_generate_matches(request, slug, event_id):
     _require_club_manager(club, request.user)
     event = get_object_or_404(ClubEvent, pk=event_id, club=club)
 
+    if event.status in (ClubEvent.Status.COMPLETED, ClubEvent.Status.CANCELLED):
+        messages.error(request, "Cannot generate matches for a completed or cancelled session.")
+        return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
+
     created = generate_event_round(event, submitted_by=request.user)
     if not created:
         messages.error(
@@ -813,6 +822,10 @@ def event_custom_match(request, slug, event_id):
     club = get_object_or_404(Club, slug=slug)
     _require_club_manager(club, request.user)
     event = get_object_or_404(ClubEvent, pk=event_id, club=club)
+
+    if event.status in (ClubEvent.Status.COMPLETED, ClubEvent.Status.CANCELLED):
+        messages.error(request, "Cannot add matchups to a completed or cancelled session.")
+        return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
     form = CustomEventMatchForm(request.POST, event=event)
     if not form.is_valid():
@@ -933,6 +946,8 @@ def event_status(request, slug, event_id):
         event.status = new_status
         event.save(update_fields=["status", "updated_at"])
         messages.success(request, f"Session marked as {event.get_status_display()}.")
+    else:
+        messages.error(request, "Invalid session status selected.")
     return redirect("clubs:event_detail", slug=club.slug, event_id=event.pk)
 
 

@@ -1,8 +1,10 @@
+from datetime import timedelta
+
 from django import forms
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 
-from .models import Club, ClubEvent
+from .models import Club, ClubEvent, EventParticipant
 
 User = get_user_model()
 
@@ -107,10 +109,20 @@ class ClubEventForm(forms.ModelForm):
             now_local = timezone.localtime().replace(minute=0, second=0, microsecond=0)
             self.fields["starts_at"].initial = now_local.strftime("%Y-%m-%dT%H:%M")
 
+    def clean_starts_at(self):
+        starts_at = self.cleaned_data.get("starts_at")
+        if starts_at and not self.instance.pk:
+            cutoff = timezone.now() - timedelta(hours=1)
+            if starts_at < cutoff:
+                raise forms.ValidationError("New sessions cannot be scheduled in the past.")
+        return starts_at
+
     def clean_courts_count(self):
         courts = self.cleaned_data.get("courts_count") or 0
         if courts < 1:
             raise forms.ValidationError("At least 1 active court is required.")
+        if courts > 20:
+            raise forms.ValidationError("A session cannot exceed 20 active courts.")
         return courts
 
     def clean_max_players(self):
@@ -119,6 +131,16 @@ class ClubEventForm(forms.ModelForm):
         min_req = 4 if fmt == ClubEvent.Format.DOUBLES else 2
         if val < min_req:
             raise forms.ValidationError(f"At least {min_req} players are required for {fmt}.")
+        if val > 128:
+            raise forms.ValidationError("Player cap cannot exceed 128 participants.")
+        if self.instance and self.instance.pk:
+            active_count = self.instance.participants.exclude(
+                status=EventParticipant.Status.WAITLIST
+            ).count()
+            if val < active_count:
+                raise forms.ValidationError(
+                    f"Cannot lower player cap below the {active_count} active players already on the roster."
+                )
         return val
 
 
@@ -183,6 +205,10 @@ class CustomEventMatchForm(forms.Form):
         if event is not None:
             qs = User.objects.filter(
                 event_participations__event=event,
+                event_participations__status__in=[
+                    EventParticipant.Status.JOINED,
+                    EventParticipant.Status.CHECKED_IN,
+                ],
                 is_active=True,
             ).order_by("first_name", "last_name", "username")
 
